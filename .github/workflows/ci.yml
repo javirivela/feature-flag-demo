@@ -1,7 +1,11 @@
 # ---------------------------------------------------------------------------
-# CI workflow (skeleton).
+# CI workflow.
 # A "workflow" = an automated process that GitHub runs for you.
 # GitHub only looks for workflows inside the ".github/workflows/" folder.
+#
+# This pipeline runs the exact same commands you run locally
+#   npm ci && npm run lint && npm test && npm run build
+# but on a clean, throwaway machine — which is what makes it trustworthy.
 # ---------------------------------------------------------------------------
 
 # Human-friendly name shown in the GitHub "Actions" tab.
@@ -15,6 +19,11 @@ on:
     branches: [main] # every PR targeting main
   workflow_dispatch: {} # also allow running it manually from the Actions tab
 
+# Least privilege: this pipeline only needs to READ the code. The token handed
+# to the runner gets nothing else — it cannot push, comment or create releases.
+permissions:
+  contents: read
+
 # WHAT should run. A workflow has one or more "jobs".
 jobs:
   ci:
@@ -22,6 +31,52 @@ jobs:
     runs-on: ubuntu-latest
 
     # A job is a list of "steps", run top to bottom on the same runner.
+    # 'uses:' runs a reusable "action"; 'run:' runs a shell command.
     steps:
-      - name: Hello from CI
-        run: echo "Pipeline skeleton is alive — real steps (lint, test, build) come next."
+      # 1. The runner starts EMPTY — it doesn't even have your code yet.
+      #    checkout clones the repo at the commit that triggered this run.
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Install the Node version we want. Pinning it (instead of "whatever
+      #    the runner ships") is what makes the build reproducible over time.
+      #    'cache: npm' reuses the npm download cache between runs -> faster.
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      # 3. Install dependencies. 'npm ci' (not 'npm install') because it:
+      #      - installs EXACTLY what package-lock.json says,
+      #      - wipes node_modules first,
+      #      - fails if package.json and the lockfile disagree.
+      #    Reproducible by design — that is why it is the CI variant.
+      - name: Install dependencies
+        run: npm ci
+
+      # 4. Static analysis: catches style and correctness issues without
+      #    running the code. Cheapest gate, so it goes first.
+      - name: Lint
+        run: npm run lint
+
+      # 5. Unit tests against the pure flag-evaluation logic.
+      - name: Test
+        run: npm test
+
+      # 6. Build the release artifact (dist/bundle.js) with esbuild.
+      #    If this fails, the code may be valid but not shippable.
+      - name: Build
+        run: npm run build
+
+      # 7. The runner is destroyed when the job ends, so anything we want to
+      #    keep must be uploaded. 'dist/' is gitignored on purpose: the build
+      #    output does not belong in git, it belongs in the pipeline.
+      #    This is the bridge from CI (validate) to CD (deliver).
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-bundle
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error # a missing artifact is a broken build
